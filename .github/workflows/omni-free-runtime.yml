@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: omni-free-runtime-${{ github.ref }}
+  group: omni-free-runtime-${{ github.sha }}
   cancel-in-progress: true
 jobs:
   ecc:
@@ -31,7 +31,7 @@ jobs:
           cp skills/continuous-learning-v2/SKILL.md "$HOME/.local/share/omni-skills/continuous-learning-v2.md"
           echo "PASS: ECC skill documents installed; no agent or learning hook execution claimed."
   openjarvis:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Install OpenJarvis and verify CLI
@@ -40,14 +40,14 @@ jobs:
           git init jarvis
           git -C jarvis fetch --depth=1 https://github.com/open-jarvis/OpenJarvis.git aa0faf8d7821464b5860cb6fc656e1ebe5951b86
           git -C jarvis checkout --detach FETCH_HEAD
-          python3 -m venv .venv
+          python3.12 -m venv .venv
           . .venv/bin/activate
           python -m pip install ./jarvis
           python -m pip check
           python -c "import openjarvis; print(openjarvis.__file__)"
           jarvis --help
   kronos:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: Install CPU Kronos and execute model inference smoke test
@@ -59,7 +59,7 @@ jobs:
           git init kronos
           git -C kronos fetch --depth=1 https://github.com/shiyu-coder/Kronos.git 67b630e67f6a18c9e9be918d9b4337c960db1e9a
           git -C kronos checkout --detach FETCH_HEAD
-          python3 -m venv .venv
+          python3.12 -m venv .venv
           . .venv/bin/activate
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -r kronos/requirements.txt
