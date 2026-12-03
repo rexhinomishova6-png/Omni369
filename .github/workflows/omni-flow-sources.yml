@@ -14,7 +14,7 @@ jobs:
       - name: Validate free public data payloads (not strategy or execution)
         run: |
           python3 - <<'PY'
-          import json, urllib.request, xml.etree.ElementTree as ET, csv, io, concurrent.futures
+          import json, urllib.request, xml.etree.ElementTree as ET, csv, io, concurrent.futures, gzip, zipfile, math
           specs=[
             ("Fed news","https://www.federalreserve.gov/feeds/press_monetary.xml","rss"),
             ("ECB news","https://www.ecb.europa.eu/rss/press.html","rss"),
@@ -27,13 +27,17 @@ jobs:
             ("BTC ETF","https://farside.co.uk/bitcoin-etf-flow-all-data/","html"),
             ("ETH ETF","https://farside.co.uk/ethereum-etf-flow-all-data/","html"),
             ("Macro VIX","https://fred.stlouisfed.org/graph/fredgraph.csv?id=VIXCLS","csv"),
-            ("Macro rates","https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS10,DGS3MO,DFF","csv"),
+            ("Macro 10Y","https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS10","csv"),
+            ("Macro 3M","https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS3MO","csv"),
+            ("Macro policy rate","https://fred.stlouisfed.org/graph/fredgraph.csv?id=DFF","csv"),
             ("Macro dollar","https://fred.stlouisfed.org/graph/fredgraph.csv?id=DTWEXBGS","csv"),
-            ("Macro balance sheet","https://fred.stlouisfed.org/graph/fredgraph.csv?id=WALCL,RRPONTSYD,WTREGEN","csv"),
+            ("Fed assets","https://fred.stlouisfed.org/graph/fredgraph.csv?id=WALCL","csv"),
+            ("Reverse repo","https://fred.stlouisfed.org/graph/fredgraph.csv?id=RRPONTSYD","csv"),
+            ("Treasury cash","https://fred.stlouisfed.org/graph/fredgraph.csv?id=WTREGEN","csv"),
             ("BTC mempool","https://mempool.space/api/mempool","mempool"),
             ("FX","https://open.er-api.com/v6/latest/USD","fx"),
             ("Equities","https://query1.finance.yahoo.com/v8/finance/chart/SPY?range=1mo&interval=1d","equity"),
-            ("Perp basis BTC","https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT","basis"),
+            ("Kraken BTC perpetual basis (different venue)","https://futures.kraken.com/derivatives/api/v3/tickers","kraken_basis"),
           ]
           def check(spec):
               name,url,kind=spec
@@ -41,10 +45,18 @@ jobs:
                   req=urllib.request.Request(url,headers={"User-Agent":"OMNI-Research/1.0","Accept":"*/*"})
                   with urllib.request.urlopen(req,timeout=15) as r: raw=r.read(25000001)
                   assert len(raw)<=25000000
+                  if raw[:2]==b"\x1f\x8b":
+                      with gzip.GzipFile(fileobj=io.BytesIO(raw)) as f: raw=f.read(25000001)
+                  assert len(raw)<=25000000
                   if kind=="rss":
                       root=ET.fromstring(raw); n=len(root.findall(".//item"))+len(root.findall(".//{http://www.w3.org/2005/Atom}entry")); assert n>0
                   elif kind=="csv":
-                      rows=list(csv.reader(io.StringIO(raw.decode()))); assert len(rows)>1 and rows[0][0].lower() in ("date","observation_date"); n=len(rows)-1
+                      rows=list(csv.reader(io.StringIO(raw.decode("utf-8-sig")))); assert len(rows)>1 and rows[0][0].lower() in ("date","observation_date"); n=0
+                      for row in rows[1:]:
+                          try:
+                              if math.isfinite(float(row[1])): n+=1
+                          except (ValueError,IndexError): pass
+                      assert n>0
                   elif kind=="html":
                       assert b"<table" in raw.lower();n=None
                   else:
@@ -57,7 +69,10 @@ jobs:
                       elif kind=="mempool": assert isinstance(x["count"],int);n=x["count"]
                       elif kind=="fx": n=len(x["rates"])
                       elif kind=="equity": n=len(x["chart"]["result"])
-                      elif kind=="basis": assert float(x["markPrice"])>0 and float(x["indexPrice"])>0;n=1
+                      elif kind=="kraken_basis":
+                          t=next(t for t in x["tickers"] if t["symbol"].upper()=="PF_XBTUSD")
+                          mark,index=float(t["markPrice"]),float(t["indexPrice"]); assert math.isfinite(mark) and math.isfinite(index) and min(mark,index)>0
+                          return (name,"RAW_PAYLOAD_OK",{"basis_bps":10000*(mark/index-1),"venue":"Kraken","not_binance":True})
                       assert n>=0
                   return (name,"RAW_PAYLOAD_OK",n)
               except Exception as e:return (name,"UNAVAILABLE_OR_INVALID",str(e)[:150])
