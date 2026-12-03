@@ -1,0 +1,156 @@
+name: OMNI Free Runtime Verification
+on:
+  push:
+    branches: [mathclau-free-runtime]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: omni-free-runtime-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ecc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Fetch pinned ECC and verify original skill files
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init ecc
+          git -C ecc fetch --depth=1 https://github.com/affaan-m/ECC.git 4adeee6732a12d1540f49a4d50a38ce8c97f9a53
+          git -C ecc checkout --detach FETCH_HEAD
+          cd ecc
+          test "$(git hash-object agents/planner.md)" = e9e282f54d5ea8dbecae31d00c8647960c089f05
+          test "$(git hash-object agents/architect.md)" = d65bea41b09b14faeb02f1dba606ce9f16933a33
+          test "$(git hash-object agents/security-reviewer.md)" = b5c5e38d2d8c389650162afe18cfe3ab24f353ad
+          test "$(git hash-object skills/continuous-learning/SKILL.md)" = 5447f78a0558e817bba7939cc9ff2b3d42ef2f82
+          test "$(git hash-object skills/continuous-learning-v2/SKILL.md)" = e9968d2f9f748b8b15d1908a4017851cb17f1214
+          mkdir -p "$HOME/.local/share/omni-skills"
+          cp agents/{planner,architect,security-reviewer}.md "$HOME/.local/share/omni-skills/"
+          cp skills/continuous-learning-v2/SKILL.md "$HOME/.local/share/omni-skills/continuous-learning-v2.md"
+          echo "PASS: ECC skill documents installed; no agent or learning hook execution claimed."
+  openjarvis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Install OpenJarvis and verify CLI
+        run: |
+          set -euo pipefail
+          git init jarvis
+          git -C jarvis fetch --depth=1 https://github.com/open-jarvis/OpenJarvis.git aa0faf8d7821464b5860cb6fc656e1ebe5951b86
+          git -C jarvis checkout --detach FETCH_HEAD
+          python3 -m venv .venv
+          . .venv/bin/activate
+          python -m pip install ./jarvis
+          python -m pip check
+          python -c "import openjarvis; print(openjarvis.__file__)"
+          jarvis --help
+  kronos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Install CPU Kronos and execute model inference smoke test
+        env:
+          HF_HUB_DISABLE_TELEMETRY: "1"
+          OMP_NUM_THREADS: "2"
+        run: |
+          set -euo pipefail
+          git init kronos
+          git -C kronos fetch --depth=1 https://github.com/shiyu-coder/Kronos.git 67b630e67f6a18c9e9be918d9b4337c960db1e9a
+          git -C kronos checkout --detach FETCH_HEAD
+          python3 -m venv .venv
+          . .venv/bin/activate
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r kronos/requirements.txt
+          python -m pip check
+          cd kronos
+          python - <<'PY'
+          import numpy as np
+          import pandas as pd
+          import torch
+          from model import Kronos, KronosTokenizer, KronosPredictor
+          torch.manual_seed(369)
+          tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-2k")
+          model = Kronos.from_pretrained("NeoQuasar/Kronos-mini")
+          predictor = KronosPredictor(model, tokenizer, device="cpu", max_context=128)
+          t = pd.Series(pd.date_range("2025-01-01", periods=66, freq="h"))
+          p = 100 + np.sin(np.arange(64)/5)
+          frame = pd.DataFrame(dict(open=p, high=p+1, low=p-1, close=p+0.1, volume=1000, amount=100000))
+          out = predictor.predict(df=frame, x_timestamp=t.iloc[:64], y_timestamp=t.iloc[64:], pred_len=2, T=1.0, top_p=0.9, sample_count=1)
+          assert len(out)==2
+          assert np.isfinite(out[["open","high","low","close"]].to_numpy()).all()
+          print(out)
+          print("PASS: actual model inference on synthetic OHLCV; not profitability validation.")
+          PY
+  lean:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Install Lean and verify a Mathlib proof
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --max-time 120 https://github.com/leanprover/elan/releases/latest/download/elan-x86_64-unknown-linux-gnu.tar.gz -o elan.tar.gz
+          tar -xzf elan.tar.gz
+          ./elan-init -y --default-toolchain none
+          export PATH="$HOME/.elan/bin:$PATH"
+          git init mathlib
+          git -C mathlib fetch --depth=1 https://github.com/leanprover-community/mathlib4.git 8b31bd71d0bb7ae0a543b99698089f6df0023f8e
+          git -C mathlib checkout --detach FETCH_HEAD
+          cd mathlib
+          lake exe cache get Mathlib/Probability/ProbabilityMassFunction/Basic.lean Mathlib/Tactic.lean
+          cat > OmniSmoke.lean <<'LEAN'
+          import Mathlib.Probability.ProbabilityMassFunction.Basic
+          import Mathlib.Tactic
+          example (x y : ℤ) : (x+y)^2 = x^2 + 2*x*y + y^2 := by ring
+          LEAN
+          lake env lean OmniSmoke.lean
+          echo "PASS: actual Lean kernel check, not a proof of MathClau or P=NP."
+  ollama:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Run local CPU model using official Ollama release
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --max-time 180 https://ollama.com/download/ollama-linux-amd64.tar.zst -o ollama.tar.zst
+          mkdir -p "$HOME/ollama"
+          tar --zstd -xf ollama.tar.zst -C "$HOME/ollama"
+          export PATH="$HOME/ollama/bin:$PATH"
+          export OLLAMA_HOST=127.0.0.1:11434
+          ollama serve > /tmp/omni-ollama.log 2>&1 &
+          trap 'kill $! 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do if curl -fsS http://127.0.0.1:11434/api/version; then break; fi; sleep 2; done
+          ollama pull qwen2.5:0.5b
+          python3 - <<'PY'
+          import json,urllib.request
+          body=json.dumps({"model":"qwen2.5:0.5b","prompt":"Reply with one word: hello","stream":False,"options":{"num_predict":16}}).encode()
+          r=json.load(urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:11434/api/generate",data=body,headers={"Content-Type":"application/json"}),timeout=120))
+          assert r.get("done") and r.get("response","").strip()
+          print("PASS: local model returned nonempty output.")
+          PY
+  market:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify public market data, no order endpoints
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request, decimal, datetime
+          pairs=["BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","XRPUSDT","AVAXUSDT","LINKUSDT","PAXGUSDT"]
+          ok=0
+          for pair in pairs:
+              try:
+                  u="https://data-api.binance.vision/api/v3/ticker/24hr?symbol="+pair
+                  q=json.load(urllib.request.urlopen(u,timeout=15))
+                  bid,ask=map(decimal.Decimal,[q["bidPrice"],q["askPrice"]])
+                  assert q["symbol"]==pair and 0<bid<=ask
+                  assert decimal.Decimal(q["bidQty"])>0 and decimal.Decimal(q["askQty"])>0
+                  now=datetime.datetime.now(datetime.timezone.utc).timestamp()*1000
+                  assert -5000<=now-q["closeTime"]<=30000
+                  print(pair,"PASS",bid,ask,q["closeTime"])
+                  ok+=1
+              except Exception as e: print(pair,"FAIL",str(e))
+          print("Verified:",ok,"/",len(pairs),"| NO TRADE")
+          assert ok==len(pairs)
+          PY
