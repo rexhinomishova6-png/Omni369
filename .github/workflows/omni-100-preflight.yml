@@ -1,0 +1,62 @@
+name: OMNI 100 USDT Readiness
+on:
+  push:
+    branches: [omni-100-preflight]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check exchange minimum and risk budget, without orders
+        run: |
+          python3 - <<'PY'
+          from decimal import Decimal
+          import urllib.request, json
+          cap = Decimal("100") * Decimal("0.03")
+          pairs = ["BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","XRPUSDT","AVAXUSDT","LINKUSDT","PAXGUSDT"]
+          verified = blocked = 0
+          for pair in pairs:
+              try:
+                  url = "https://data-api.binance.vision/api/v3/exchangeInfo?symbol="+pair
+                  with urllib.request.urlopen(url, timeout=12) as response:
+                      d=json.load(response)
+                  s=d["symbols"][0]
+                  assert s["symbol"]==pair and s["status"]=="TRADING" and s["isSpotTradingAllowed"] is True
+                  minimum=max(Decimal(f["minNotional"]) for f in s["filters"] if f["filterType"] in ("NOTIONAL","MIN_NOTIONAL"))
+                  assert minimum.is_finite() and minimum>0
+                  verified+=1
+                  blocked+=int(cap<minimum)
+                  print(pair, "cap", cap, "minimum", minimum, "NO_TRADE", "cap below minimum" if cap<minimum else "strategy/account not validated")
+              except Exception as e:
+                  print(pair,"NO_TRADE: source unverified",type(e).__name__)
+          print("Verified",verified,"of",len(pairs),"below minimum",blocked,"of",verified)
+          print("LIVE_EXECUTION_DISABLED; no credentials, no signed requests, no orders.")
+          assert verified==len(pairs), "Market rules not fully verified"
+          PY
+  connectors:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Probe free public data sources (read only)
+        run: |
+          python3 - <<'PY'
+          import urllib.request, json
+          specs=[
+            ("dexscreener","https://api.dexscreener.com/latest/dex/search?q=SOL%2FUSDC",lambda x: bool(x.get("pairs"))),
+            ("geckoterminal","https://api.geckoterminal.com/api/v2/networks/solana/pools?page=1",lambda x: bool(x.get("data"))),
+            ("defillama-tvl","https://api.llama.fi/protocols",lambda x: isinstance(x,list) and any(isinstance(p.get("tvl"),(int,float)) for p in x)),
+            ("defillama-yield","https://yields.llama.fi/pools",lambda x: bool(x.get("data"))),
+            ("yahoo-chart","https://query1.finance.yahoo.com/v8/finance/chart/SPY?range=1mo&interval=1d",lambda x: bool(x.get("chart",{}).get("result"))),
+            ("coingecko-public","https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd",lambda x: x.get("bitcoin",{}).get("usd",0)>0),
+          ]
+          for name,url,check in specs:
+              try:
+                  req=urllib.request.Request(url,headers={"User-Agent":"OMNI-ReadOnly-Healthcheck/1.0","Accept":"application/json"})
+                  with urllib.request.urlopen(req,timeout=12) as r: data=json.load(r)
+                  print(name,"PAYLOAD_OK" if check(data) else "INVALID_PAYLOAD")
+              except Exception as e: print(name,"UNAVAILABLE",str(e)[:150])
+          print("No API keys used. Structural availability only; not validation of strategy factors.")
+          PY
