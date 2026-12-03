@@ -1,0 +1,44 @@
+name: OMNI SQLite Market Journal Smoke
+on:
+  push:
+    branches: [omni-100-preflight]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  journal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Create and exercise a read-only market journal
+        run: |
+          cat > /tmp/omni-journal.py <<'PY'
+          import json, time, sqlite3, urllib.request, urllib.parse, decimal
+          from decimal import Decimal
+          symbols=["BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","XRPUSDT","AVAXUSDT","LINKUSDT","PAXGUSDT"]
+          url="https://data-api.binance.vision/api/v3/ticker/24hr?"+urllib.parse.urlencode({"symbols":json.dumps(symbols)})
+          with urllib.request.urlopen(url,timeout=15) as r:
+              raw=json.load(r)
+          now=int(time.time()*1000)
+          assert sorted(q["symbol"] for q in raw)==sorted(symbols)
+          for q in raw:
+              bid,ask,bq,aq=map(Decimal,[q["bidPrice"],q["askPrice"],q["bidQty"],q["askQty"]])
+              assert all(x.is_finite() for x in [bid,ask,bq,aq])
+              assert 0<bid<=ask and bq>0 and aq>0 and -2000<=now-q["closeTime"]<=30000
+          with sqlite3.connect("omni-journal.sqlite") as db:
+              db.execute("PRAGMA journal_mode=WAL")
+              db.execute("CREATE TABLE IF NOT EXISTS samples (id INTEGER PRIMARY KEY, observed INTEGER, symbol TEXT, payload TEXT)")
+              db.executemany("INSERT INTO samples(observed,symbol,payload) VALUES(?,?,?)",[(now,q["symbol"],json.dumps(q,allow_nan=False)) for q in raw])
+          print("PASS 8 fresh public quotes stored; zero orders")
+          PY
+          python3 /tmp/omni-journal.py
+          sleep 2
+          python3 /tmp/omni-journal.py
+          python3 - <<'PY'
+          import sqlite3
+          with sqlite3.connect("omni-journal.sqlite") as db:
+              assert db.execute("PRAGMA integrity_check").fetchone()[0]=="ok"
+              assert db.execute("SELECT count(*) FROM samples").fetchone()[0]==16
+              assert db.execute("SELECT count(DISTINCT observed) FROM samples").fetchone()[0]==2
+          print("PASS: 16 observations across two independent processes; database intact; not 24/7 hosting.")
+          PY
