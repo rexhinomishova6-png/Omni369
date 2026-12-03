@@ -1,0 +1,67 @@
+name: OMNI Global Flow Source Audit
+on:
+  push:
+    branches: [omni-100-preflight]
+    paths: ['.github/workflows/omni-flow-sources.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  public_sources:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Validate free public data payloads (not strategy or execution)
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request, xml.etree.ElementTree as ET, csv, io, concurrent.futures
+          specs=[
+            ("Fed news","https://www.federalreserve.gov/feeds/press_monetary.xml","rss"),
+            ("ECB news","https://www.ecb.europa.eu/rss/press.html","rss"),
+            ("Crypto news","https://cointelegraph.com/rss","rss"),
+            ("Stablecoins","https://stablecoins.llama.fi/stablecoins?includePrices=true","stable"),
+            ("DeFi yields","https://yields.llama.fi/pools","yield"),
+            ("DeFi TVL","https://api.llama.fi/protocols","tvl"),
+            ("DEX Screener","https://api.dexscreener.com/latest/dex/search?q=SOL%2FUSDC","dex"),
+            ("GeckoTerminal","https://api.geckoterminal.com/api/v2/networks/solana/pools?page=1","gecko"),
+            ("BTC ETF","https://farside.co.uk/bitcoin-etf-flow-all-data/","html"),
+            ("ETH ETF","https://farside.co.uk/ethereum-etf-flow-all-data/","html"),
+            ("Macro VIX","https://fred.stlouisfed.org/graph/fredgraph.csv?id=VIXCLS","csv"),
+            ("Macro rates","https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS10,DGS3MO,DFF","csv"),
+            ("Macro dollar","https://fred.stlouisfed.org/graph/fredgraph.csv?id=DTWEXBGS","csv"),
+            ("Macro balance sheet","https://fred.stlouisfed.org/graph/fredgraph.csv?id=WALCL,RRPONTSYD,WTREGEN","csv"),
+            ("BTC mempool","https://mempool.space/api/mempool","mempool"),
+            ("FX","https://open.er-api.com/v6/latest/USD","fx"),
+            ("Equities","https://query1.finance.yahoo.com/v8/finance/chart/SPY?range=1mo&interval=1d","equity"),
+            ("Perp basis BTC","https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT","basis"),
+          ]
+          def check(spec):
+              name,url,kind=spec
+              try:
+                  req=urllib.request.Request(url,headers={"User-Agent":"OMNI-Research/1.0","Accept":"*/*"})
+                  with urllib.request.urlopen(req,timeout=15) as r: raw=r.read(25000001)
+                  assert len(raw)<=25000000
+                  if kind=="rss":
+                      root=ET.fromstring(raw); n=len(root.findall(".//item"))+len(root.findall(".//{http://www.w3.org/2005/Atom}entry")); assert n>0
+                  elif kind=="csv":
+                      rows=list(csv.reader(io.StringIO(raw.decode()))); assert len(rows)>1 and rows[0][0].lower() in ("date","observation_date"); n=len(rows)-1
+                  elif kind=="html":
+                      assert b"<table" in raw.lower();n=None
+                  else:
+                      x=json.loads(raw)
+                      if kind=="stable": n=len(x["peggedAssets"])
+                      elif kind=="yield": n=len(x["data"])
+                      elif kind=="tvl": n=len(x);assert isinstance(x,list)
+                      elif kind=="dex": n=len(x["pairs"])
+                      elif kind=="gecko": n=len(x["data"])
+                      elif kind=="mempool": assert isinstance(x["count"],int);n=x["count"]
+                      elif kind=="fx": n=len(x["rates"])
+                      elif kind=="equity": n=len(x["chart"]["result"])
+                      elif kind=="basis": assert float(x["markPrice"])>0 and float(x["indexPrice"])>0;n=1
+                      assert n>=0
+                  return (name,"RAW_PAYLOAD_OK",n)
+              except Exception as e:return (name,"UNAVAILABLE_OR_INVALID",str(e)[:150])
+          with concurrent.futures.ThreadPoolExecutor(max_workers=6) as p:
+              for result in p.map(check,specs): print(json.dumps(result))
+          print("OBSERVATION ONLY. No credentials, orders, or profitability claim.")
+          PY
