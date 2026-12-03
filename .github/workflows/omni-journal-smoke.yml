@@ -2,6 +2,7 @@ name: OMNI SQLite Market Journal Smoke
 on:
   push:
     branches: [omni-100-preflight]
+    paths: ['.github/workflows/omni-journal-smoke.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,15 +17,20 @@ jobs:
           import json, time, sqlite3, urllib.request, urllib.parse, decimal
           from decimal import Decimal
           symbols=["BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","XRPUSDT","AVAXUSDT","LINKUSDT","PAXGUSDT"]
-          url="https://data-api.binance.vision/api/v3/ticker/24hr?"+urllib.parse.urlencode({"symbols":json.dumps(symbols)})
-          with urllib.request.urlopen(url,timeout=15) as r:
-              raw=json.load(r)
+          raw=[]
+          for symbol in symbols:
+              url="https://data-api.binance.vision/api/v3/ticker/24hr?"+urllib.parse.urlencode({"symbol":symbol})
+              with urllib.request.urlopen(url,timeout=10) as r:
+                  q=json.load(r)
+              assert q["symbol"]==symbol
+              q["observed_ms"]=int(time.time()*1000)
+              raw.append(q)
           now=int(time.time()*1000)
           assert sorted(q["symbol"] for q in raw)==sorted(symbols)
           for q in raw:
               bid,ask,bq,aq=map(Decimal,[q["bidPrice"],q["askPrice"],q["bidQty"],q["askQty"]])
               assert all(x.is_finite() for x in [bid,ask,bq,aq])
-              assert 0<bid<=ask and bq>0 and aq>0 and -2000<=now-q["closeTime"]<=30000
+              assert 0<bid<=ask and bq>0 and aq>0 and -2000<=q["observed_ms"]-q["closeTime"]<=30000
           with sqlite3.connect("omni-journal.sqlite") as db:
               db.execute("PRAGMA journal_mode=WAL")
               db.execute("CREATE TABLE IF NOT EXISTS samples (id INTEGER PRIMARY KEY, observed INTEGER, symbol TEXT, payload TEXT)")
